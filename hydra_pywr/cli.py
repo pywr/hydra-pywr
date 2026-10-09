@@ -11,6 +11,12 @@ from hydra_client.click import hydra_app
 from . import exporter_v2
 from . import utils
 
+# Registers the adaptive parameter types with Pywr, if the package is installed
+try:
+    import pywr_adaptive_parameters  # noqa: F401
+except ImportError:
+    logging.getLogger(__name__).debug("pywr_adaptive_parameters not installed; adaptive parameters unavailable")
+
 
 def get_client(**kwargs):
     return RemoteJSONConnection(app_name='Pywr Hydra App', **kwargs)
@@ -197,12 +203,6 @@ def run(obj, scenario_id, template_id, domain, output_frequency, solver, data_di
     --disable-automatic-node-recorders, --update) are ignored.
     """
     from . import runner_v2
-
-    # Registers the adaptive parameter types with Pywr, if the package is installed
-    try:
-        import pywr_adaptive_parameters  # noqa: F401
-    except ImportError:
-        logging.getLogger(__name__).debug("pywr_adaptive_parameters not installed; adaptive parameters unavailable")
 
     client = get_logged_in_client(obj)
 
