@@ -1,9 +1,11 @@
 import json
 import os
+import tempfile
 from datetime import datetime
 
 from .config import CACHE_DIR
 from . import utils
+from . import metric_sets
 
 from hydra_base.lib.objects import JSONObject
 
@@ -279,6 +281,8 @@ class HydraToPywrV2Network:
             if name not in existing_names:
                 parameters.append(p)
 
+        v2_metric_sets, v2_outputs = self._build_metric_sets_and_outputs()
+
         output = {
             "metadata": metadata,
             "time": timestepper,  # renamed from "timestepper" in the published Pywr v2 schema (2.0.0b11)
@@ -286,8 +290,8 @@ class HydraToPywrV2Network:
                 "nodes": nodes,
                 "edges": edges,
                 "parameters": parameters,
-                "metric_sets": [{"meta": {"name": "all"}, "filters": {"all_nodes": True}}],
-                "outputs": [{"meta": {"name": "all"}, "type": "Memory", "metric_set": "all"}],
+                "metric_sets": v2_metric_sets,
+                "outputs": v2_outputs,
             },
         }
         if scenarios:
@@ -358,6 +362,27 @@ class HydraToPywrV2Network:
             "end": ts_data.get("end", "2000-12-31"),
             "timestep": timestep,
         }
+
+    # ── Metric sets ──────────────────────────────────────────────────────────
+
+    def _build_metric_sets_and_outputs(self):
+        """
+            The metric sets defined on the network (network attributes named 'metric_set.<name>'
+            holding a PYWR2_METRIC_SET dataset), each with a Memory output the runner reads results
+            from. A network with none records every node.
+        """
+        definitions = []
+        for attr in self.data["attributes"]:
+            if not attr.name.startswith(metric_sets.METRIC_SET_ATTR_PREFIX):
+                continue
+            ds = self.get_dataset_by_resource_attr_id(attr.id)
+            if not ds or ds["type"].upper() != metric_sets.METRIC_SET_DATA_TYPE:
+                continue
+            definitions.append(metric_sets.parse_definition(ds["value"]))
+
+        node_names_by_id = {node_id: node["name"] for node_id, node in self.hydra_node_by_id.items()
+                            if node["name"] in self._processed_node_names}
+        return metric_sets.build_v2_metric_sets_and_outputs(definitions, node_names_by_id)
 
     # ── Scenarios ────────────────────────────────────────────────────────────
 
@@ -628,8 +653,48 @@ class HydraToPywrV2Network:
         raise ValueError(f"No resource scenario for resource attribute id: {resource_attribute_id}")
 
 
-def export_json_v2(client, data_dir, scenario_id, json_sort_keys=False, json_indent=2):
-    exporter = HydraToPywrV2Network.from_scenario_id(client, scenario_id, data_dir=data_dir)
+class V2ValidationError(Exception):
+    """ The exported model is not valid against the Pywr v2 schema. """
+
+
+def validate_v2_model(model, data_dir='.'):
+    """
+        Validate a Pywr v2 model (a dict) with Pywr itself.
+
+        This is two checks, because each finds different problems:
+          1. Reading the JSON into a `ModelSchema` finds structural problems, such as an unknown
+             node or parameter type, or a missing or mistyped field.
+          2. Building the schema finds problems in how the pieces fit together, such as an edge
+             to a node that doesn't exist, a node with no incoming or outgoing edge, a reference
+             to a missing parameter, or a table or time series file that can't be read.
+             Relative file paths in the model are resolved against `data_dir`.
+
+        The model is built but not run, and nothing is written outside a temporary folder.
+        Raises V2ValidationError if Pywr v2 is not installed, as the model can't be validated.
+    """
+    try:
+        import pywr
+        ModelSchema = pywr.ModelSchema
+    except (ImportError, AttributeError):
+        raise V2ValidationError(
+            "Pywr v2 is not installed so the model can't be validated against the v2 schema. "
+            "Install it with: pip install hydra-pywr[v2]"
+        )
+
+    try:
+        schema = ModelSchema.from_json_string(json.dumps(model))
+    except Exception as e:
+        raise V2ValidationError(f"Invalid Pywr v2 model: {e}") from e
+
+    try:
+        with tempfile.TemporaryDirectory() as output_dir:
+            schema.build(os.path.abspath(data_dir), output_dir)
+    except Exception as e:
+        raise V2ValidationError(f"Pywr v2 could not build the model: {e}") from e
+
+
+def export_json_v2(client, data_dir, scenario_id, json_sort_keys=False, json_indent=2, template_id=None, validate=True):
+    exporter = HydraToPywrV2Network.from_scenario_id(client, scenario_id, template_id=template_id, data_dir=data_dir)
     try:
         output = exporter.build()
     except V1FormatError as e:
@@ -643,19 +708,16 @@ def export_json_v2(client, data_dir, scenario_id, json_sort_keys=False, json_ind
     with open(outfile, 'w') as fp:
         json.dump(output, fp, sort_keys=json_sort_keys, indent=json_indent)
 
-    try:
-        from pywr import ModelSchema
-        ModelSchema.from_json_string(json.dumps(output))
+    if validate:
+        try:
+            validate_v2_model(output, data_dir)
+        except V2ValidationError as e:
+            log.error("Schema validation failed: %s", e)
+            log.error("Output written to '%s' for inspection", outfile)
+            raise
         log.info("Schema validation passed")
-    except ImportError:
-        log.warning(
-            "pywr package not installed; skipping schema validation. "
-            "Install with: pip install hydra-pywr[v2]"
-        )
-    except Exception as e:
-        log.error("Schema validation failed: %s", e)
-        log.error("Output written to '%s' for inspection", outfile)
-        raise
+    else:
+        log.warning("Validation against the Pywr v2 schema was skipped")
 
     log.info("Network %s, Scenario %s exported to '%s'",
              exporter.network_id, scenario_id, outfile)
