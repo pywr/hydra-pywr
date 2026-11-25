@@ -8,6 +8,8 @@ from dateutil import parser as dup
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
+from . import url_safety
+
 import logging
 log = logging.getLogger(__name__)
 
@@ -152,9 +154,7 @@ class FileCache():
         return scheme_type
 
     def url_to_local_path(self, url):
-        u = urlparse(url)
-        filepath = f"{u.netloc}{u.path}"
-        return os.path.join(self.cache_root, filepath)
+        return url_safety.url_to_local_path(url, self.cache_root, makedirs=False)
 
     def url_is_current(self, url):
         if url not in self:

@@ -3,6 +3,7 @@ import pandas
 from urllib.parse import urlparse
 import hashlib
 from hydra_network_utils import data as data_utils
+from . import url_safety
 
 import logging
 log = logging.getLogger(__name__)
@@ -210,20 +211,12 @@ def file_to_s3(elem_data, s3prefix):
 
 
 def url_to_local_path(url, datadir):
-    u = urlparse(url)
-    filepath = f"{u.netloc}{u.path}"
-
-    fullpath = os.path.join(datadir, filepath)
-
-    os.makedirs(os.path.dirname(fullpath), exist_ok=True)
-
-    return fullpath
+    """ The local file for a url, always inside `datadir` (see `url_safety`) """
+    return url_safety.url_to_local_path(url, datadir)
 
 
 def retrieve_url(url, urldir):
-    import shutil
-    from urllib.request import urlopen
-
+    """ Download an http(s) url to `urldir`. Only public hosts, within a time and size limit (see `url_safety`) """
     if not os.path.exists(urldir):
         try:
             os.makedirs(urldir)
@@ -232,14 +225,7 @@ def retrieve_url(url, urldir):
     elif not os.path.isdir(urldir):
         raise OSError(f"Destination '{urldir}' is not a directory")
 
-    filedest = url_to_local_path(url, urldir)
-    log.info(f"Retrieving {url} to {filedest} ...")
-
-    with urlopen(url) as resp, open(filedest, "wb") as fp:
-        shutil.copyfileobj(resp, fp)
-
-    log.info(f"Retrieved {filedest} ({os.stat(filedest).st_size} bytes)")
-    return filedest
+    return url_safety.retrieve_http(url, urldir)
 
 def file_hash(filepath):
     hasher = hashlib.md5()
@@ -249,6 +235,12 @@ def file_hash(filepath):
     return hasher.hexdigest()
 
 def retrieve_s3(s3path, datadir):
+    """
+        Download an s3 url to `datadir`. The bucket is checked against HYDRA_PYWR_ALLOWED_S3_BUCKETS
+        (see `url_safety`). This applies to the project data files as well: their bucket comes from
+        the project's settings, which the project's authors can change.
+    """
+    url_safety.check_s3_url(s3path)
     try:
         import s3fs
     except ImportError:
