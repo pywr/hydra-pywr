@@ -1,12 +1,9 @@
 import os
 import pickle
-import requests
 import s3fs
-import shutil
 from datetime import datetime
 from dateutil import parser as dup
 from urllib.parse import urlparse
-from urllib.request import urlopen
 
 from . import url_safety
 
@@ -31,6 +28,7 @@ class CacheEntry():
 
 class S3CacheEntry(CacheEntry):
     def __init__(self, url, ref_only=False):
+        url_safety.check_s3_url(url)
         self.url = url
         self.fs = s3fs.S3FileSystem(anon=True)
         if not ref_only:
@@ -39,6 +37,7 @@ class S3CacheEntry(CacheEntry):
 
     def fetch(self, dest):
         log.info(f"Retrieving {self.url} to {dest} ...")
+        url_safety.check_s3_size(self.fs, self.url)
         self.fs.get(self.url, dest)
         log.info(f"Retrieved {dest} ({os.stat(dest).st_size} bytes)")
         self.dest = dest
@@ -62,6 +61,7 @@ class S3CacheEntry(CacheEntry):
 
 class HttpCacheEntry(CacheEntry):
     def __init__(self, url, ref_only=False):
+        url_safety.check_http_url(url)
         self.url = url
         if not ref_only:
             self.head()
@@ -75,24 +75,21 @@ class HttpCacheEntry(CacheEntry):
         if not os.path.exists(path):
             os.makedirs(path)
 
-        with urlopen(self.url) as resp, open(dest, "wb") as fp:
-            shutil.copyfileobj(resp, fp)
-
-        log.info(f"Retrieved {dest} ({os.stat(dest).st_size} bytes)")
+        url_safety.download_http(self.url, dest)
         self.dest = dest
 
     def head(self):
-        resp = requests.head(self.url)
-        if resp.status_code != 200:
+        headers = url_safety.head_http(self.url)
+        if headers is None:
             u = urlparse(self.url)
             log.info(f"Server at {u.netloc} does not support HTTP HEAD")
             return
 
-        if lastmod := resp.headers.get("Last-Modified"):
+        if lastmod := headers.get("Last-Modified"):
             try:
                 self.last_modified = dup.parse(lastmod)
             except dup.ParserError:
-                if contlen := resp.headers.get("Content-Length"):
+                if contlen := headers.get("Content-Length"):
                     try:
                         self.content_length = int(contlen)
                     except:

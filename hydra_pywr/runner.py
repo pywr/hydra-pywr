@@ -199,24 +199,9 @@ class PywrHydraRunner(HydraToPywrNetwork):
 
         url_refs = pywr_network.url_references()
         for url, refs in url_refs.items():
-            u = urlparse(url)
-            filedest = None
-            if u.scheme == "s3":
-                filedest = utils.retrieve_s3(url, self.data_dir)
-            elif u.scheme.startswith("http"):
-                filedest = utils.retrieve_url(url, self.data_dir)
-            else:
-                #'/file.csv' -> ('', file.csv)
-                spliturl = url.strip(os.sep).split(os.sep)
-                #If the url is 'file.csv'
-                if len(spliturl) == 1:
-
-                    full_path = self.filedict.get(spliturl[0])
-                    if full_path is not None:
-                        filedest = utils.retrieve_s3(full_path, self.data_dir)
-            if filedest is not None:
-                for ref in refs:
-                    ref.data["url"] = filedest
+            filedest = utils.localise_url(url, self.data_dir, self.filedict, run_locally=True)
+            for ref in refs:
+                ref.data["url"] = filedest
 
         if self.data_dir is not None:
             self.modelfile = save_pywr_file(pywr_network.as_dict(), self.data_dir, self.data['id'], self.scenario_id)
