@@ -128,23 +128,8 @@ def export_json(client, data_dir, scenario_id, use_cache, json_sort_keys, json_i
     progress.report(65, f"Retrieving {len(url_refs)} external files")
 
     for url, refs in url_refs.items():
-        u = urlparse(url)
-        filedest = url
-        if u.scheme == "s3":
-            filedest = utils.retrieve_s3(url, data_dir)
-        elif u.scheme.startswith("http"):
-            filedest = utils.retrieve_url(url, data_dir)
-        else:
-            #'/file.csv' -> ('', file.csv)
-            spliturl = url.strip(os.sep).split(os.sep)
-            #If the url is 'file.csv'
-            if len(spliturl) == 1:
-
-                full_path = exporter.filedict.get(spliturl[0])
-                if full_path is not None:
-                    filedest = utils.retrieve_s3(full_path, data_dir)
-            else:
-                log.debug("Not processing file %s", url)
+        # Exporting only writes the path into the JSON file, so local paths are left as they are
+        filedest = utils.localise_url(url, data_dir, exporter.filedict, run_locally=False)
 
         for ref in refs:
             ref.data["url"] = filedest

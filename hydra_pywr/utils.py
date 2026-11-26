@@ -2,7 +2,9 @@ import os
 import pandas
 from urllib.parse import urlparse
 import hashlib
+import tempfile
 from hydra_network_utils import data as data_utils
+from . import url_safety
 
 import logging
 log = logging.getLogger(__name__)
@@ -210,20 +212,12 @@ def file_to_s3(elem_data, s3prefix):
 
 
 def url_to_local_path(url, datadir):
-    u = urlparse(url)
-    filepath = f"{u.netloc}{u.path}"
-
-    fullpath = os.path.join(datadir, filepath)
-
-    os.makedirs(os.path.dirname(fullpath), exist_ok=True)
-
-    return fullpath
+    """ The local file for a url, always inside `datadir` (see `url_safety`) """
+    return url_safety.url_to_local_path(url, datadir)
 
 
 def retrieve_url(url, urldir):
-    import shutil
-    from urllib.request import urlopen
-
+    """ Download an http(s) url to `urldir`. Only public hosts, within a time and size limit (see `url_safety`) """
     if not os.path.exists(urldir):
         try:
             os.makedirs(urldir)
@@ -232,23 +226,25 @@ def retrieve_url(url, urldir):
     elif not os.path.isdir(urldir):
         raise OSError(f"Destination '{urldir}' is not a directory")
 
-    filedest = url_to_local_path(url, urldir)
-    log.info(f"Retrieving {url} to {filedest} ...")
+    return url_safety.retrieve_http(url, urldir)
 
-    with urlopen(url) as resp, open(filedest, "wb") as fp:
-        shutil.copyfileobj(resp, fp)
-
-    log.info(f"Retrieved {filedest} ({os.stat(filedest).st_size} bytes)")
-    return filedest
-
-def file_hash(filepath):
+def _md5(fileobj, chunk_size=1024 * 1024):
     hasher = hashlib.md5()
-    with open(filepath, 'rb') as f:
-        buf = f.read()
-        hasher.update(buf)
+    for chunk in iter(lambda: fileobj.read(chunk_size), b""):
+        hasher.update(chunk)
     return hasher.hexdigest()
 
+def file_hash(filepath):
+    with open(filepath, 'rb') as f:
+        return _md5(f)
+
 def retrieve_s3(s3path, datadir):
+    """
+        Download an s3 url to `datadir`. The bucket is checked against HYDRA_PYWR_ALLOWED_S3_BUCKETS
+        (see `url_safety`). This applies to the project data files as well: their bucket comes from
+        the project's settings, which the project's authors can change.
+    """
+    url_safety.check_s3_url(s3path)
     try:
         import s3fs
     except ImportError:
@@ -270,9 +266,10 @@ def retrieve_s3(s3path, datadir):
     log.info(f"Checking if {filedest} needs to be retrieved...")
 
     try:
+        url_safety.check_s3_size(fs, s3path)
         if os.path.exists(filedest):
             with fs.open(s3path, 'rb') as s3file:
-                s3_hash = hashlib.md5(s3file.read()).hexdigest()
+                s3_hash = _md5(s3file)
             local_hash = file_hash(filedest)
             if s3_hash == local_hash:
                 log.info(f"File {filedest} is already up-to-date.")
@@ -282,13 +279,60 @@ def retrieve_s3(s3path, datadir):
         else:
             log.info(f"File {filedest} does not exist. Downloading...")
 
-        fs.get(s3path, filedest)
+        # Download next to the destination and rename, so a failed download leaves no partial file
+        tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(filedest), prefix=".download-")
+        os.close(tmp_fd)
+        try:
+            fs.get(s3path, tmp_path)
+            os.replace(tmp_path, filedest)
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+    except url_safety.UnsafeUrlError:
+        raise
     except Exception as e:
         raise Exception(f"Unable to access data in S3 bucket {s3path}. Error is {e}")
 
     log.info(f"Retrieved {filedest} ({os.stat(filedest).st_size} bytes)")
 
     return filedest
+
+
+def localise_url(url, datadir, filedict, run_locally):
+    """
+        Retrieve the file a model's `url` names and return the path to write into the model, or the
+        `url` unchanged when there is nothing to retrieve. Raises url_safety.UnsafeUrlError for a url
+        that may not be used.
+
+            s3://...          retrieved from S3 (bucket allow-list)
+            http(s)://...     retrieved (public hosts only, time and size limits)
+            file.csv          a project data file when `filedict` has it, otherwise unchanged
+            anything else     other schemes are refused; local paths: see url_safety.check_other_reference
+
+        `run_locally` is True when the model is about to be run by this process (the runner) rather
+        than only exported.
+    """
+    scheme = urlparse(url).scheme
+    if scheme == "s3":
+        return retrieve_s3(url, datadir)
+    if scheme in ("http", "https"):
+        return retrieve_url(url, datadir)
+
+    url_safety.check_other_reference(url, run_locally=False)  # schemes
+
+    #'/file.csv' -> ('', file.csv)
+    spliturl = url.strip(os.sep).split(os.sep)
+    #If the url is 'file.csv'
+    if len(spliturl) == 1:
+        full_path = (filedict or {}).get(spliturl[0])
+        if full_path is not None:
+            return retrieve_s3(full_path, datadir)
+    else:
+        log.debug("Not processing file %s", url)
+
+    if run_locally:
+        url_safety.check_other_reference(url, run_locally=True)  # local paths left in the model
+    return url
 
 # def retrieve_s3(s3path, datadir):
 #     try:
