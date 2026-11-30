@@ -46,6 +46,15 @@ from pywrparser.lib import PywrTypeJSONEncoder
 import logging
 log = logging.getLogger(__name__)
 
+#Errors that mean the S3 bucket holding a project's external files can't be listed
+#(including no AWS credentials on this machine, which botocore raises as NoCredentialsError).
+S3_ACCESS_ERRORS = (FileNotFoundError, PermissionError)
+try:
+    from botocore.exceptions import BotoCoreError, ClientError
+    S3_ACCESS_ERRORS += (BotoCoreError, ClientError)
+except ImportError:
+    pass
+
 PARAMETER_TYPES = (
     "PYWR_PARAMETER",
     "PYWR_DATAFRAME"
@@ -383,7 +392,7 @@ class HydraToPywrNetwork():
 
             network_data_path = appdata.get('data_uuid')
 
-            bucket_path = f"{data_s3_bucket}/data/projectdata/{network_data_path}"
+            bucket_path = f"{appdata.get('data_s3_bucket')}/data/projectdata/{network_data_path}"
 
             try:
                 #create a mapping from the files nams in the project_data_path directory
@@ -391,7 +400,7 @@ class HydraToPywrNetwork():
                 networkfiles = fs.ls(bucket_path)
                 for s3filepath in networkfiles:
                     self.filedict[os.path.basename(s3filepath)] = s3filepath
-            except (FileNotFoundError, PermissionError):
+            except S3_ACCESS_ERRORS:
                 log.warning("Unable to access bucket %s. Continuing.", bucket_path)
 
         #First get the project hierarchy
@@ -409,7 +418,7 @@ class HydraToPywrNetwork():
             data_s3_bucket = proj_in_hierarchy.appdata.get('data_s3_bucket')
 
             if data_s3_bucket is None:
-                return
+                continue
 
             project_data_path = proj_in_hierarchy.appdata.get('data_uuid')
 
@@ -424,7 +433,7 @@ class HydraToPywrNetwork():
                 projectfiles = fs.ls(bucket_path)
                 for s3filepath in projectfiles:
                     self.filedict[os.path.basename(s3filepath)] = s3filepath
-            except (FileNotFoundError, PermissionError):
+            except S3_ACCESS_ERRORS:
                 log.warning("Unable to access bucket %s. Continuing.", bucket_path)
 
         log.info("External file mapping created for %s files", len(self.filedict))
