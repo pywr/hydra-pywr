@@ -102,5 +102,29 @@
     "name": "Pywr Flow Duration Curve Deviation Recorder",
     "component": "recorder",
     "type": "flowdurationcurvedeviationrecorder"
+  },
+  {
+    "tag": "PYWR2_PARAMETER",
+    "name": "Pywr v2 Parameter"
+  },
+  {
+    "tag": "PYWR2_METRIC_SET",
+    "name": "Pywr v2 Metric Set"
+  },
+  {
+    "tag": "PYWR2_METADATA",
+    "name": "Pywr v2 Metadata"
+  },
+  {
+    "tag": "PYWR2_TIMESTEPPER",
+    "name": "Pywr v2 Timestepper"
+  },
+  {
+    "tag": "PYWR2_SCENARIOS",
+    "name": "Pywr v2 Scenarios"
+  },
+  {
+    "tag": "PYWR2_OUTPUT",
+    "name": "Pywr v2 Output"
   }
 ]

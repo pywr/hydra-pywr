@@ -1,3 +1,4 @@
+import logging
 import os
 
 import click
@@ -7,11 +8,14 @@ from hydra_client.connection import RemoteJSONConnection
 
 from hydra_client.click import hydra_app
 
-from . import runner
-from . import exporter
-from . import importer
-
+from . import exporter_v2
 from . import utils
+
+# Registers the adaptive parameter types with Pywr, if the package is installed
+try:
+    import pywr_adaptive_parameters  # noqa: F401
+except ImportError:
+    logging.getLogger(__name__).debug("pywr_adaptive_parameters not installed; adaptive parameters unavailable")
 
 
 def get_client(**kwargs):
@@ -58,7 +62,7 @@ def cli(obj, username, password, hostname, session):
 @click.option('--rewrite-url-prefix', type=str, default=None)
 def import_json(obj, filename, project_id, template_id, projection, network_name, rewrite_url_prefix, *args):
     """ Import a Pywr JSON file into Hydra. """
-
+    from . import importer
     client = get_logged_in_client(obj)
 
     importer.import_json(client,
@@ -80,7 +84,7 @@ def import_json(obj, filename, project_id, template_id, projection, network_name
 @click.option('--scenario-name', type=str, default=None, help='Name for the new scenario (defaults to pywr metadata title)')
 def import_json_as_scenario(obj, filename, network_id, scenario_name, *args):
     """ Add a scenario to an existing Hydra Network from a Pywr JSON file """
-
+    from . import importer
     client = get_logged_in_client(obj)
 
     importer.import_json_as_scenario(client,
@@ -99,7 +103,7 @@ def import_json_as_scenario(obj, filename, network_id, scenario_name, *args):
 @click.option('--scenario-id', type=int, default=None, help='ID of an existing scenario to update instead of creating a new one')
 def import_json_as_scenario(obj, filename, network_id, scenario_id, scenario_name, *args):
     """ Add a scenario to an existing Hydra Network from a Pywr JSON file """
-
+    from . import importer
     client = get_logged_in_client(obj)
 
     importer.import_json_as_scenario(client,
@@ -120,6 +124,7 @@ def import_json_as_scenario(obj, filename, network_id, scenario_id, scenario_nam
 @click.option('--json-indent', type=int, default=2)
 def export_json(obj, data_dir, scenario_id, use_cache, json_sort_keys, json_indent):
     """ Export a Pywr JSON from Hydra. """
+    from . import exporter
     client = get_logged_in_client(obj)
     exporter.export_json(client,
                          data_dir,
@@ -129,6 +134,25 @@ def export_json(obj, data_dir, scenario_id, use_cache, json_sort_keys, json_inde
                          json_indent)
 
 
+@hydra_app(category='export', name='Export to Pywr v2 JSON')
+@cli.command(name='export-v2', context_settings=dict(
+    ignore_unknown_options=True,
+    allow_extra_args=True))
+@click.pass_obj
+@click.option('--data-dir', default='/tmp')
+@click.option('-s', '--scenario-id', type=int, default=None)
+@click.option('--json-sort-keys/--no-json-sort-keys', default=False)
+@click.option('--json-indent', type=int, default=2)
+@click.option('--validate/--no-validate', default=True,
+              help='Validate the exported model against the Pywr v2 schema (default), '
+                   'including building it. Requires Pywr v2.')
+def export_json_v2(obj, data_dir, scenario_id, json_sort_keys, json_indent, validate):
+    """ Export a Pywr v2 JSON from Hydra. """
+    client = get_logged_in_client(obj)
+    exporter_v2.export_json_v2(client, data_dir, scenario_id, json_sort_keys, json_indent,
+                               validate=validate)
+
+
 @cli.command(name="run-file", context_settings=dict(
     ignore_unknown_options=True,
     allow_extra_args=True))
@@ -136,7 +160,14 @@ def export_json(obj, data_dir, scenario_id, use_cache, json_sort_keys, json_inde
 @click.argument("filename", type=click.Path(file_okay=True, dir_okay=False, exists=True))
 @click.option('--domain', type=str, default="water")
 @click.option('--output-file', type=str, default="output.csv")
-def run_file(obj, filename, domain, output_file):
+@click.option('--solver', type=str, default=None, help='Pywr v2 solver (default clp). Ignored for Pywr v1.')
+def run_file(obj, filename, domain, output_file, solver):
+    """ Run a Pywr model file. With Pywr v2 installed, writes one CSV per model output beside OUTPUT_FILE. """
+    from . import runner_v2
+    if runner_v2.pywr_v2_installed():
+        runner_v2.run_file(filename, os.path.dirname(os.path.abspath(output_file)), solver)
+        return
+    from . import runner
     runner.run_file(filename, domain, output_file)
 
 @cli.command(name="purge-cache", context_settings=dict(
@@ -164,11 +195,26 @@ def purge_cache(cache_path):
 @click.option('--dry-run', is_flag=True, default=False, help='Run the model without saving results to Hydra')
 @click.option('--update', is_flag=True, default=False, help='Delete existing variable resource scenarios before saving new results to Hydra')
 def run(obj, scenario_id, template_id, domain, output_frequency, solver, data_dir, cache, disable_automatic_node_recorders, dry_run, update):
-    """ Export, run and save a Pywr model from Hydra. """
+    """ Export, run and save a Pywr model from Hydra.
+
+    With Pywr v2 installed the scenario is exported to Pywr v2 JSON and run, and each model
+    output is written as a CSV file under DATA_DIR/SCENARIO_ID, and the results of the network's
+    metric sets are saved to Hydra unless --dry-run is given. The v1-only options (--domain, --output-frequency, --cache,
+    --disable-automatic-node-recorders, --update) are ignored.
+    """
+    from . import runner_v2
+
     client = get_logged_in_client(obj)
 
     if scenario_id is None:
         raise Exception('No scenario specified')
+
+    if runner_v2.pywr_v2_installed():
+        runner_v2.run_network_scenario(client, scenario_id, template_id, solver=solver, data_dir=data_dir,
+                                      save_results=not dry_run)
+        return
+
+    from . import runner
     runner.run_network_scenario(client,
                                 scenario_id,
                                 template_id,
