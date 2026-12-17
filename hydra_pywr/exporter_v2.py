@@ -5,6 +5,7 @@ from datetime import datetime
 
 from .config import CACHE_DIR
 from . import utils
+from . import link_layout
 from . import metric_sets
 
 from hydra_base.lib.objects import JSONObject
@@ -195,6 +196,7 @@ class HydraToPywrV2Network:
         self.ra_dataset_map = {}
         self.hydra_node_by_id = {}
         self._processed_node_names = set()
+        self._link_layout_entries = []
         self._promoted_parameters = {}  # name -> v2 param dict
 
     @classmethod
@@ -273,6 +275,7 @@ class HydraToPywrV2Network:
         # Nodes must be built before edges (populates hydra_node_by_id and _processed_node_names)
         nodes = self._build_nodes()
         edges = self._build_edges()
+        link_layout.set_metadata_block(metadata, self._link_layout_entries)
         parameters = self._build_parameters()
 
         # Merge in parameters promoted from nodes during _build_nodes
@@ -534,6 +537,7 @@ class HydraToPywrV2Network:
     def _build_edges(self):
         log.info("Building v2 edges")
         edges = []
+        self._link_layout_entries = []
 
         for hydra_edge in self.data["links"]:
             src_node = self.hydra_node_by_id.get(hydra_edge["node_1_id"])
@@ -549,6 +553,7 @@ class HydraToPywrV2Network:
                 continue
 
             edge = {"from_node": src_name, "to_node": dest_name}
+            from_slot = to_slot = None
 
             edge_type_name = (hydra_edge["types"][0]["name"].lower()
                               if hydra_edge.get("types") else "")
@@ -560,8 +565,17 @@ class HydraToPywrV2Network:
                         slot_val = slot_ds["value"] if slot_ds else None
                         if slot_val:
                             edge[v2_key] = {"type": slot_val}
+                            if v2_key == "from_slot":
+                                from_slot = slot_val
+                            else:
+                                to_slot = slot_val
 
             edges.append(edge)
+
+            # Edges carry no metadata in Pywr v2, so the link layout goes in the model metadata
+            entry = link_layout.make_entry(hydra_edge.get("layout"), src_name, dest_name, from_slot, to_slot)
+            if entry:
+                self._link_layout_entries.append(entry)
 
         return edges
 

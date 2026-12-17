@@ -21,6 +21,8 @@ from pywrparser.types.network import PywrNetwork
 
 from hydra_base.lib.objects import JSONObject
 
+from . import link_layout
+
 import logging
 log = logging.getLogger(__name__)
 
@@ -199,6 +201,10 @@ class PywrToHydraScenarioForNetwork():
         self.hydra_client = client
         self.network_id = network_id
         self.scenario_name = scenario_name or pnet.metadata.data.get("title", "Imported Scenario")
+
+        # The links already exist, so their layouts are not updated. Drop the block so that it is
+        # not stored in the metadata dataset.
+        link_layout.pop_metadata_block(pnet.metadata.data)
 
         log.info(f"Fetching existing network {network_id} from Hydra...")
         self.hydra_network = client.get_network(
@@ -590,6 +596,7 @@ class PywrToHydraNetwork():
         self.user_id = client.user_id
         self.template_id = template_id
         self.project_id = project_id
+        self._link_layouts = link_layout.LinkLayouts([])
 
         self._next_node_id = 0
         self._next_link_id = 0
@@ -660,6 +667,9 @@ class PywrToHydraNetwork():
             self.projection = self.network.metadata.data.get("projection")
             if not self.projection:
                 self.projection = self.__class__.default_map_projection
+
+        # Link layouts are applied to the links, not stored in the metadata dataset
+        self._link_layouts = link_layout.LinkLayouts(link_layout.pop_metadata_block(self.network.metadata.data))
 
         if not self.projection:
             self.project = self.hydra_client.get_project(project_id=self.project_id)
@@ -1018,6 +1028,7 @@ class PywrToHydraNetwork():
             resource_attributes = []
             src = edge.data[0]
             dest = edge.data[1]
+            src_slot = dest_slot = None
             if len(edge.data) == 4:
                 src_slot = edge.data[2]
                 dest_slot = edge.data[3]
@@ -1046,20 +1057,41 @@ class PywrToHydraNetwork():
                 name = f"{src} to {dest}"
                 link_type["id"] = self.get_typeid_by_name("edge")
 
+            layout = {}
+            if entry := self._link_layouts.take(src, dest, src_slot, dest_slot):
+                layout = link_layout.entry_to_layout(entry,
+                                                     start_xy=self.get_node_position(src),
+                                                     end_xy=self.get_node_position(dest))
+
             hydra_link = {
                 "resource_type": "LINK",
                 "id": self.get_next_link_id(),
                 "name": name,
                 "node_1_id": self.get_node_by_name(src)["id"],
                 "node_2_id": self.get_node_by_name(dest)["id"],
-                "layout": {},
+                "layout": layout,
                 "attributes": resource_attributes,
                 "types": [link_type]
             }
 
             hydra_links.append(hydra_link)
 
+        for entry in self._link_layouts.unused():
+            log.warning("No edge matches the %s entry %s -> %s; ignoring it",
+                        link_layout.METADATA_KEY, entry["from_node"], entry["to_node"])
+
         return hydra_links, resource_scenarios
+
+    def get_node_position(self, name):
+        """
+        The (x, y) of a node as set in the Pywr model, or None if the model gives it no position
+        (a node without one is placed at 0, 0, which says nothing about where a link should end).
+        """
+        pywr_node = self.network.nodes.get(str(name))
+        if pywr_node is None or "position" not in pywr_node.data:
+            return None
+        hydra_node = self.get_node_by_name(name)
+        return hydra_node["x"], hydra_node["y"]
 
 
     def build_parameters_recorders(self):
