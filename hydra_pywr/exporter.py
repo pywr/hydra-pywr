@@ -27,6 +27,7 @@ from pywrparser.types import (
 
 from pywrparser.types.exceptions import PywrParserException
 
+from . import link_layout
 from .config import CACHE_DIR
 from .rules import exec_rules
 from .template import PYWR_SPLIT_LINK_TYPES
@@ -221,6 +222,7 @@ class HydraToPywrNetwork():
 
         self.nodes = {}
         self.edges = []
+        self.link_layout_entries = []
         self.parameters = {}
         self.recorders = {}
         self.tables = {}
@@ -480,6 +482,7 @@ class HydraToPywrNetwork():
         self.tables = self.build_tables()
         self.timestepper = self.build_timestepper()
         self.metadata = self.build_metadata()
+        link_layout.set_metadata_block(self.metadata.data, self.link_layout_entries)
         self.scenarios = self.build_scenarios()
         self.scenario_combinations = self.build_scenario_combinations()
 
@@ -510,6 +513,7 @@ class HydraToPywrNetwork():
     def build_edges(self):
         log.info("Building Pywr edges")
         edges = []
+        self.link_layout_entries = []
 
         for hydra_edge in self.data["links"]:
             src_hydra_node = self.hydra_node_by_id[hydra_edge["node_1_id"]]
@@ -533,6 +537,11 @@ class HydraToPywrNetwork():
 
             edge = PywrEdge(verts)
             edges.append(edge)
+
+            # Edges carry no metadata in Pywr, so the link layout goes in the model metadata
+            entry = link_layout.make_entry(hydra_edge.get("layout"), *edge.data)
+            if entry:
+                self.link_layout_entries.append(entry)
 
         return edges
 

@@ -17,7 +17,7 @@ if not hasattr(pywr, "ModelSchema"):
 
 from hydra_base_fixtures import db_backend, testdb_uri, engine, db_empty, db_with_users  # noqa: F401,E402
 from local_client import LocalHydraClient, import_template_file  # noqa: E402
-from hydra_pywr.exporter_v2 import HydraToPywrV2Network, export_json_v2  # noqa: E402
+from hydra_pywr.exporter_v2 import HydraToPywrV2Network, export_json_v2, validate_v2_model  # noqa: E402
 
 
 @pytest.fixture()
@@ -77,9 +77,9 @@ class NetworkBuilder:
         self.nodes.append(node)
         return node
 
-    def link(self, src, dest):
+    def link(self, src, dest, layout=None):
         self.links.append({'resource_type': 'LINK', 'id': self._next(), 'name': '%s to %s' % (src['name'], dest['name']),
-                           'node_1_id': src['id'], 'node_2_id': dest['id'], 'layout': {}, 'attributes': [],
+                           'node_1_id': src['id'], 'node_2_id': dest['id'], 'layout': layout or {}, 'attributes': [],
                            'types': [{'id': self.types['edge']['id'], 'child_template_id': self.template['id']}]})
 
     def network_attr(self, name, value):
@@ -164,3 +164,26 @@ def test_exported_model_runs(v2_client, simple_network, tmp_path):
     rows = batch.to_pylist()
     assert {r['name'] for r in rows} == {'inflow', 'link', 'demand'}
     assert {round(r['value'], 6) for r in rows} == {5.0}
+
+
+def test_export_stores_link_layouts_in_metadata(v2_client, v2_template):
+    """Link vertices and styling are written to the model metadata, and the model still validates."""
+    project = v2_client.add_project({'name': 'v2 link layouts', 'description': 'test'})
+    b = NetworkBuilder(v2_client, v2_template, project['id'])
+    catchment = b.node('inflow', 'Catchment', flow=5)
+    link = b.node('link', 'Link')
+    demand = b.node('demand', 'Output', max_flow=10, cost=-10)
+    geometry = {'type': 'LineString', 'coordinates': [[33.65, 25.60], [32.0, 26.0], [31.22, 27.02]]}
+    style = {'linestyle': 'dashed', 'width': '3', 'color': '#00FF00', 'hidden': 'N'}
+    b.link(catchment, link, layout={'geojson': geometry, **style})
+    b.link(link, demand)
+    b.network_attr('timestepper.start', '2020-01-01')
+    b.network_attr('timestepper.end', '2020-01-10')
+    b.network_attr('timestepper.timestep', '1')
+    _, scenario_id = b.create()
+
+    model = HydraToPywrV2Network.from_scenario_id(v2_client, scenario_id).build()
+
+    assert model['metadata']['hydra_link_layout'] == [
+        {'from_node': 'inflow', 'to_node': 'link', 'geometry': geometry, 'style': style}]
+    validate_v2_model(model)
